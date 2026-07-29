@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sempachersee &ndash; Pegel &amp; Temperatur</title>
+<meta name="description" content="Aktueller Wasserstand und Wassertemperatur des Sempachersees, mit Verlauf, Jahresvergleich und Allzeitvergleich.">
+<meta name="theme-color" content="#0a3d62" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#1e78a0" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sempachersee">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="app-header">
+  <h1>Sempachersee</h1>
+  <p class="subtitle">Pegel &amp; Wassertemperatur</p>
+</header>
+
+<main>
+
+  <section class="current-values" aria-label="Aktuelle Messwerte">
+    <div class="value-card" id="card-level">
+      <span class="value-label">Wasserstand</span>
+      <span class="value-number" id="level-value">&ndash;</span>
+      <span class="value-unit">m &uuml;. M.</span>
+    </div>
+    <div class="value-card" id="card-temp">
+      <span class="value-label">Wassertemperatur</span>
+      <span class="value-number" id="temp-value">&ndash;</span>
+      <span class="value-unit">&deg;C</span>
+    </div>
+  </section>
+
+  <p class="last-updated" id="last-updated">Lade aktuelle Werte&hellip;</p>
+
+  <section class="charts" aria-label="Verlauf">
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-range="recent">Letzte Wochen</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-range="yearly">Jahresvergleich</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-range="alltime">Allzeit</button>
+    </div>
+
+    <div class="chart-panel" data-panel="recent">
+      <h2>Wasserstand</h2>
+      <div class="chart-wrap"><canvas id="chart-level-recent"></canvas></div>
+      <p class="chart-status" id="status-level-recent">Lade&hellip;</p>
+
+      <h2>Wassertemperatur</h2>
+      <div class="chart-wrap"><canvas id="chart-temp-recent"></canvas></div>
+      <p class="chart-status" id="status-temp-recent">Lade&hellip;</p>
+    </div>
+
+    <div class="chart-panel" data-panel="yearly" hidden>
+      <h2>Wasserstand &ndash; Jahresvergleich</h2>
+      <div class="chart-wrap"><canvas id="chart-level-yearly"></canvas></div>
+      <p class="chart-status" id="status-level-yearly">Lade&hellip;</p>
+
+      <h2>Wassertemperatur &ndash; Jahresvergleich</h2>
+      <div class="chart-wrap"><canvas id="chart-temp-yearly"></canvas></div>
+      <p class="chart-status" id="status-temp-yearly">Lade&hellip;</p>
+    </div>
+
+    <div class="chart-panel" data-panel="alltime" hidden>
+      <h2>Wasserstand &ndash; Allzeit</h2>
+      <div class="chart-wrap"><canvas id="chart-level-alltime"></canvas></div>
+      <p class="chart-status" id="status-level-alltime">Lade&hellip;</p>
+
+      <h2>Wassertemperatur &ndash; Allzeit</h2>
+      <div class="chart-wrap"><canvas id="chart-temp-alltime"></canvas></div>
+      <p class="chart-status" id="status-temp-alltime">Lade&hellip;</p>
+    </div>
+  </section>
+
+  <details class="debug-panel" id="debug-panel">
+    <summary>Datenquelle &amp; Diagnose</summary>
+    <div id="debug-content"></div>
+  </details>
+
+</main>
+
+<footer class="app-footer">
+  <p>
+    Daten: <a href="https://api.existenz.ch/" target="_blank" rel="noopener">existenz.ch</a>
+    (Aufbereitung der Messwerte des
+    <a href="https://www.hydrodaten.admin.ch/de/seen-und-fluesse/stationen-und-daten/2168" target="_blank" rel="noopener">BAFU, Station 2168 Sempach</a>).
+    Ohne Gew&auml;hr.
+  </p>
+</footer>
+
+<script src="vendor/chart.umd.min.js"></script>
+<script src="app.js" defer></script>
+</body>
+</html>
