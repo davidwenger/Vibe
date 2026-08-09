@@ -26,11 +26,15 @@ const STATION_NAME_MATCH = /sempach/i;
 const FALLBACK_STATION_ID = "2168"; // BAFU-Stationsnummer Sempach, falls Namenssuche fehlschlaegt
 const APP_ID = "sempachersee-pwa";
 
-const PAR_LEVEL_MATCH = /lev|pegel|stand|wsp/i;
-const PAR_TEMP_MATCH = /temp/i;
+// Deckt sprechende Namen ("level-mean", "watertemperature") ebenso ab wie
+// die kurzen BAFU-Kuerzel ("P" = Pegel, "T" = Temperatur). Bewusst NICHT
+// erfasst: "Q" (Abfluss) - das ist kein Seepegel.
+const PAR_LEVEL_MATCH = /^p$|lev|pegel|stand|wsp/i;
+const PAR_TEMP_MATCH = /^t$|temp/i;
 
 const RECENT_DAYS = 30;
 const CACHE_KEY = "sempachersee-cache-v2";
+const STATION_ID_KEY = "sempachersee-station-id";
 
 /* ------------------------------------------------------------------------
  * Diagnose-Log
@@ -118,47 +122,108 @@ function classifyReadings(readings) {
 /* ------------------------------------------------------------------------
  * Datenbeschaffung
  * ---------------------------------------------------------------------- */
-async function resolveStationId() {
+/** Der Stationseintrag traegt mehrere Kennungen: den Dictionary-Key, ein
+ * "name"-Feld (bei Sempach die BAFU-Nummer 2168) und eine interne "id"
+ * (dort 86). Welche davon der "locations"-Parameter erwartet, ist nicht
+ * dokumentiert - die interne id liefert jedenfalls keine Messwerte. Statt
+ * zu raten, sammeln wir alle Kandidaten und probieren sie der Reihe nach. */
+async function resolveStationCandidates() {
+  const candidates = [];
+  const add = (v) => {
+    const s = v === null || v === undefined ? "" : String(v).trim();
+    if (s && !candidates.includes(s)) candidates.push(s);
+  };
+
   try {
     logDebug(`GET ${LOCATIONS_URL}`);
     const data = await fetchJSON(LOCATIONS_URL);
     const dict = (data && data.payload) || {};
-    const stations = Object.values(dict);
-    logDebug(`${stations.length} Stationen erhalten`);
+    const entries = Object.entries(dict);
+    logDebug(`${entries.length} Stationen erhalten`);
 
-    const match = stations.find((s) => {
+    const hit = entries.find(([key, s]) => {
       const name = s && s.name ? String(s.name) : "";
       const waterBody = s && s.details ? String(s.details["water-body-name"] || "") : "";
-      return STATION_NAME_MATCH.test(name) || STATION_NAME_MATCH.test(waterBody);
+      return STATION_NAME_MATCH.test(name) || STATION_NAME_MATCH.test(waterBody) || key === FALLBACK_STATION_ID;
     });
 
-    if (match && match.id) {
-      logDebug(`Station gefunden: ${match.name} (id ${match.id})`);
-      return String(match.id);
+    if (hit) {
+      const [key, s] = hit;
+      const waterBody = s && s.details ? s.details["water-body-name"] : "";
+      logDebug(`Station gefunden: key=${key} name=${s && s.name} id=${s && s.id} (${waterBody})`);
+      add(key);
+      add(s && s.name);
+      add(s && s.id);
+    } else {
+      logDebug("Sempach nicht in Stationsliste gefunden");
     }
-    logDebug(`Sempach nicht in Stationsliste gefunden, verwende Fallback-ID ${FALLBACK_STATION_ID}`);
   } catch (err) {
-    logDebug(`Stationssuche fehlgeschlagen (${err.message}), verwende Fallback-ID ${FALLBACK_STATION_ID}`);
+    logDebug(`Stationssuche fehlgeschlagen: ${err.message}`);
   }
-  return FALLBACK_STATION_ID;
+
+  add(FALLBACK_STATION_ID);
+  logDebug(`Kandidaten fuer locations: ${candidates.join(", ")}`);
+  return candidates;
 }
 
-async function fetchLatest(stationId) {
-  const url = `${EXISTENZ_BASE}/latest?locations=${encodeURIComponent(stationId)}&app=${APP_ID}`;
+/** Holt payload und meldet klar, wenn die Antwort nicht die erwartete Form
+ * hat - sonst sieht eine leere Antwort wie ein leeres Array aus. */
+async function fetchPayload(url, label) {
   logDebug(`GET ${url}`);
   const data = await fetchJSON(url);
-  const payload = Array.isArray(data && data.payload) ? data.payload : [];
-  logDebug(`${payload.length} aktuelle Messwerte erhalten`);
-  return classifyReadings(payload);
+  const payload = data && data.payload;
+  if (!Array.isArray(payload)) {
+    logDebug(`${label}: unerwartete Antwortform (payload=${typeof payload})`);
+    return [];
+  }
+  logDebug(`${label}: ${payload.length} Messwerte`);
+  if (payload.length) {
+    const pars = [...new Set(payload.map((r) => r.par))];
+    logDebug(`  vorhandene par-Werte: ${pars.join(", ")}`);
+  }
+  return payload;
 }
 
-async function fetchDaterange(stationId, startDate, endDate) {
-  const url = `${EXISTENZ_BASE}/daterange?locations=${encodeURIComponent(stationId)}&startdt=${fmtISODate(startDate)}&enddt=${fmtISODate(endDate)}&app=${APP_ID}`;
-  logDebug(`GET ${url}`);
-  const data = await fetchJSON(url);
-  const payload = Array.isArray(data && data.payload) ? data.payload : [];
-  logDebug(`${payload.length} historische Messwerte erhalten`);
-  return classifyReadings(payload);
+function latestUrl(stationId) {
+  return `${EXISTENZ_BASE}/latest?locations=${encodeURIComponent(stationId)}&app=${APP_ID}`;
+}
+
+function daterangeUrl(stationId, startDate, endDate) {
+  return `${EXISTENZ_BASE}/daterange?locations=${encodeURIComponent(stationId)}&startdt=${fmtISODate(startDate)}&enddt=${fmtISODate(endDate)}&app=${APP_ID}`;
+}
+
+/** Probiert die Kandidaten durch, bis /latest tatsaechlich Messwerte
+ * liefert, und holt dann den Verlauf fuer dieselbe Kennung. */
+async function loadMeasurements(startDate, endDate) {
+  let remembered = null;
+  try {
+    remembered = localStorage.getItem(STATION_ID_KEY);
+  } catch (e) {
+    /* localStorage nicht verfuegbar - unkritisch */
+  }
+
+  let candidates = await resolveStationCandidates();
+  if (remembered) {
+    // Zuletzt funktionierende Kennung zuerst probieren.
+    candidates = [remembered, ...candidates.filter((c) => c !== remembered)];
+  }
+
+  for (const id of candidates) {
+    const latestRaw = await fetchPayload(latestUrl(id), `latest (locations=${id})`);
+    if (!latestRaw.length) {
+      logDebug(`  -> keine Daten fuer locations=${id}, naechster Kandidat`);
+      continue;
+    }
+    try {
+      localStorage.setItem(STATION_ID_KEY, id);
+    } catch (e) {
+      /* localStorage nicht verfuegbar - unkritisch */
+    }
+    const rangeRaw = await fetchPayload(daterangeUrl(id, startDate, endDate), `daterange (locations=${id})`);
+    return { latest: classifyReadings(latestRaw), recent: classifyReadings(rangeRaw) };
+  }
+
+  throw new Error("Keine der Stations-Kennungen lieferte Messwerte (siehe Log oben)");
 }
 
 function latestOf(series) {
@@ -321,14 +386,10 @@ async function init() {
   }
 
   try {
-    const stationId = await resolveStationId();
     const endDate = new Date();
     const startDate = new Date(endDate.getTime() - RECENT_DAYS * 24 * 3600 * 1000);
 
-    const [latest, recent] = await Promise.all([
-      fetchLatest(stationId),
-      fetchDaterange(stationId, startDate, endDate),
-    ]);
+    const { latest, recent } = await loadMeasurements(startDate, endDate);
 
     const current = {
       level: latestOf(latest.level) || latestOf(recent.level),
