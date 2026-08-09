@@ -13,7 +13,10 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32">
-<link rel="stylesheet" href="styles.css">
+<!-- ?v=… : versionierte URLs, damit ein alter Service-Worker-Cache (der auf
+     die unversionierten Pfade lautet) niemals veraltete Dateien liefern kann.
+     Bei jeder Aenderung an app.js/styles.css hier hochzaehlen. -->
+<link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
 
@@ -93,7 +96,7 @@
   </p>
 </footer>
 
-<script src="vendor/chart.umd.min.js"></script>
-<script src="app.js" defer></script>
+<script src="vendor/chart.umd.min.js?v=5"></script>
+<script src="app.js?v=5" defer></script>
 </body>
 </html>

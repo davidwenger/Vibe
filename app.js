@@ -32,6 +32,10 @@ const APP_ID = "sempachersee-pwa";
 const PAR_LEVEL_MATCH = /^p$|lev|pegel|stand|wsp/i;
 const PAR_TEMP_MATCH = /^t$|temp/i;
 
+// Wird als erste Zeile ins Diagnose-Panel geschrieben, damit auf einen Blick
+// erkennbar ist, welcher Stand tatsaechlich laeuft (Cache-Probleme!).
+const APP_VERSION = "5";
+
 const RECENT_DAYS = 30;
 const CACHE_KEY = "sempachersee-cache-v2";
 const STATION_ID_KEY = "sempachersee-station-id";
@@ -362,6 +366,7 @@ function setupTabs() {
  * Bootstrap
  * ---------------------------------------------------------------------- */
 async function init() {
+  logDebug(`App-Version ${APP_VERSION}`);
   setupTabs();
   renderUnavailable("yearly");
   renderUnavailable("alltime");
