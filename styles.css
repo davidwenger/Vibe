@@ -109,6 +109,14 @@ main {
   color: var(--text-muted);
 }
 
+.value-missing {
+  font-size: 0.7rem;
+  line-height: 1.25;
+  color: var(--text-muted);
+  margin-top: 0.35rem;
+  opacity: 0.9;
+}
+
 .last-updated {
   text-align: center;
   font-size: 0.8rem;

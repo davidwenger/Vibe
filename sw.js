@@ -1,15 +1,15 @@
 "use strict";
 
-const CACHE_NAME = "sempachersee-shell-v5";
+const CACHE_NAME = "sempachersee-shell-v6";
 // Muss zu den ?v=-Parametern in index.html passen, sonst laedt der Offline-
 // Betrieb Dateien nach, die gar nicht vorab gecacht wurden.
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=5",
-  "./app.js?v=5",
+  "./styles.css?v=6",
+  "./app.js?v=6",
   "./manifest.webmanifest",
-  "./vendor/chart.umd.min.js?v=5",
+  "./vendor/chart.umd.min.js?v=6",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon-512-maskable.png",

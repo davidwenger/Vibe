@@ -26,15 +26,16 @@ const STATION_NAME_MATCH = /sempach/i;
 const FALLBACK_STATION_ID = "2168"; // BAFU-Stationsnummer Sempach, falls Namenssuche fehlschlaegt
 const APP_ID = "sempachersee-pwa";
 
-// Deckt sprechende Namen ("level-mean", "watertemperature") ebenso ab wie
-// die kurzen BAFU-Kuerzel ("P" = Pegel, "T" = Temperatur). Bewusst NICHT
-// erfasst: "Q" (Abfluss) - das ist kein Seepegel.
-const PAR_LEVEL_MATCH = /^p$|lev|pegel|stand|wsp/i;
+// existenz.ch liefert fuer Sempach real den par-Wert "height" (verifiziert
+// im Diagnose-Log). Zusaetzlich abgedeckt: sprechende Namen ("level-mean")
+// und kurze BAFU-Kuerzel ("P" = Pegel, "T" = Temperatur).
+// Bewusst NICHT erfasst: "Q" (Abfluss) - das ist kein Seepegel.
+const PAR_LEVEL_MATCH = /^p$|height|lev|pegel|stand|wsp/i;
 const PAR_TEMP_MATCH = /^t$|temp/i;
 
 // Wird als erste Zeile ins Diagnose-Panel geschrieben, damit auf einen Blick
 // erkennbar ist, welcher Stand tatsaechlich laeuft (Cache-Probleme!).
-const APP_VERSION = "5";
+const APP_VERSION = "6";
 
 const RECENT_DAYS = 30;
 const CACHE_KEY = "sempachersee-cache-v2";
@@ -145,19 +146,31 @@ async function resolveStationCandidates() {
     const entries = Object.entries(dict);
     logDebug(`${entries.length} Stationen erhalten`);
 
-    const hit = entries.find(([key, s]) => {
+    // Es koennen mehrere Stationen am selben Gewaesser liegen (z.B. eine
+    // separate fuer die Wassertemperatur), deshalb alle passenden sammeln.
+    const hits = entries.filter(([key, s]) => {
       const name = s && s.name ? String(s.name) : "";
       const waterBody = s && s.details ? String(s.details["water-body-name"] || "") : "";
       return STATION_NAME_MATCH.test(name) || STATION_NAME_MATCH.test(waterBody) || key === FALLBACK_STATION_ID;
     });
 
-    if (hit) {
-      const [key, s] = hit;
-      const waterBody = s && s.details ? s.details["water-body-name"] : "";
-      logDebug(`Station gefunden: key=${key} name=${s && s.name} id=${s && s.id} (${waterBody})`);
-      add(key);
-      add(s && s.name);
-      add(s && s.id);
+    if (hits.length) {
+      hits.forEach(([key, s]) => {
+        const waterBody = s && s.details ? s.details["water-body-name"] : "";
+        logDebug(`Station: key=${key} name=${s && s.name} id=${s && s.id} (${waterBody})`);
+      });
+
+      // "locations" ist ein Plural-Parameter: zuerst alle passenden Stationen
+      // gemeinsam abfragen, damit eine evtl. separate Temperaturstation
+      // mitkommt. Liefert das nichts, greifen die Einzel-Kandidaten unten.
+      if (hits.length > 1) {
+        add(hits.map(([key]) => key).join(","));
+      }
+      hits.forEach(([key, s]) => {
+        add(key);
+        add(s && s.name);
+      });
+      hits.forEach(([, s]) => add(s && s.id));
     } else {
       logDebug("Sempach nicht in Stationsliste gefunden");
     }
@@ -260,13 +273,38 @@ function loadCache() {
 /* ------------------------------------------------------------------------
  * Rendering: aktuelle Werte
  * ---------------------------------------------------------------------- */
+/** Markiert eine Kachel als "von der Quelle nicht geliefert" - einmalig,
+ * damit wiederholte Aufrufe (Cache + Live) den Hinweis nicht duplizieren. */
+function markValueUnavailable(cardId, valueId) {
+  const card = document.getElementById(cardId);
+  const valueEl = document.getElementById(valueId);
+  if (!card || !valueEl) return;
+  valueEl.textContent = "–";
+  if (card.querySelector(".value-missing")) return;
+  const note = document.createElement("span");
+  note.className = "value-missing";
+  note.textContent = "von der Datenquelle nicht geliefert";
+  card.appendChild(note);
+}
+
 function renderCurrent(current, sourceLabel) {
   const levelEl = document.getElementById("level-value");
   const tempEl = document.getElementById("temp-value");
   const updatedEl = document.getElementById("last-updated");
 
-  if (current.level) levelEl.textContent = fmtNumber(current.level.value, 2);
-  if (current.temperature) tempEl.textContent = fmtNumber(current.temperature.value, 1);
+  if (current.level) {
+    levelEl.textContent = fmtNumber(current.level.value, 2);
+  }
+  if (current.temperature) {
+    tempEl.textContent = fmtNumber(current.temperature.value, 1);
+  } else {
+    // Nicht kommentarlos "–" stehen lassen: die Quelle liefert fuer diese
+    // Station schlicht keine Wassertemperatur.
+    markValueUnavailable("card-temp", "temp-value");
+  }
+  if (!current.level) {
+    markValueUnavailable("card-level", "level-value");
+  }
 
   const rawTs = (current.level && current.level.timestamp) || (current.temperature && current.temperature.timestamp);
   const ts = rawTs ? (rawTs instanceof Date ? rawTs : new Date(rawTs)) : null;
@@ -419,7 +457,10 @@ async function init() {
       renderLineChart("chart-temp-recent", recent.temperature, getComputedColor("--temp-color"), "°C", 1);
       showEmptyState("status-temp-recent", `Zeitraum: ${fmtDateShort(recent.temperature[0].t)} – ${fmtDateShort(recent.temperature[recent.temperature.length - 1].t)}`);
     } else {
-      showEmptyState("status-temp-recent", "Keine Verlaufsdaten in der Antwort gefunden.");
+      showEmptyState(
+        "status-temp-recent",
+        "Die Messstation Sempach liefert über diese Datenquelle nur den Wasserstand, keine Wassertemperatur."
+      );
     }
 
     logDebug("Live-Daten erfolgreich geladen");
