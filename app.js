@@ -380,7 +380,22 @@ if (document.readyState === "loading") {
 }
 
 if ("serviceWorker" in navigator) {
+  // Uebernimmt ein neu installierter Service Worker die Kontrolle, laeuft im
+  // Dokument noch der alte (gecachte) Code - einmal neu laden, damit der
+  // Nutzer nach einem Update nicht auf einer alten Version sitzen bleibt.
+  let reloadingForUpdate = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (reloadingForUpdate) return;
+    reloadingForUpdate = true;
+    window.location.reload();
+  });
+
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch((e) => logDebug(`SW-Registrierung fehlgeschlagen: ${e.message}`));
+    navigator.serviceWorker
+      // updateViaCache: "none" - sw.js selbst nie aus dem HTTP-Cache nehmen,
+      // sonst wird ein Update evtl. gar nicht erst bemerkt.
+      .register("sw.js", { updateViaCache: "none" })
+      .then((reg) => reg.update())
+      .catch((e) => logDebug(`SW-Registrierung fehlgeschlagen: ${e.message}`));
   });
 }

@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "sempachersee-shell-v2";
+const CACHE_NAME = "sempachersee-shell-v3";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -22,9 +22,11 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+      await self.clients.claim();
+    })()
   );
 });
 
@@ -39,18 +41,33 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network-first: immer die aktuelle Datei vom Server holen und den Cache
+  // damit auffrischen; nur wenn das Netz nicht erreichbar ist, aus dem Cache
+  // ausliefern. Cache-first waere hier falsch - es hat dazu gefuehrt, dass
+  // installierte Instanzen nach einem Update wochenlang alten Code
+  // ausgeliefert haetten.
+  // cache: "no-cache" erzwingt eine Revalidierung beim Server (ETag /
+  // Last-Modified). Ohne das kann der HTTP-Cache des Browsers dem Service
+  // Worker seinerseits eine veraltete Datei liefern - GitHub Pages setzt
+  // z.B. ein max-age, wodurch ein Update sonst verzoegert ankaeme.
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const network = fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || network;
-    })
+    fetch(req, { cache: "no-cache" })
+      .then((res) => {
+        if (res.ok) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return res;
+      })
+      .catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        // Offline-Navigation auf eine unbekannte URL: App-Shell ausliefern.
+        if (req.mode === "navigate") {
+          const shell = await caches.match("./index.html");
+          if (shell) return shell;
+        }
+        throw new Error("offline und nicht im Cache");
+      })
   );
 });
