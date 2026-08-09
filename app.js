@@ -7,21 +7,30 @@
  * der BAFU-Hydrodaten, CORS-offen). Offizielle Rohdaten: BAFU Station 2168
  * (Sempach) via https://www.hydrodaten.admin.ch/de/seen-und-fluesse/stationen-und-daten/2168
  *
- * WICHTIG: Der genaue Antwortaufbau der existenz.ch-API wurde beim Bauen
- * dieser Seite nicht live gegen das Internet verifiziert (Sandbox ohne
- * Netzzugriff). Der Code parst daher defensiv (mehrere mögliche Feld-
- * namen) und protokolliert jeden Schritt im "Datenquelle & Diagnose"-Panel
- * am Seitenende. Falls beim echten Testen im Browser ein Feldname nicht
- * passt, hier (EXISTENZ_BASE / KEY-Listen unten) nachjustieren.
+ * API-Struktur verifiziert anhand des quelloffenen Projekts
+ * github.com/vikramgorla/mcp-swiss (src/modules/weather.ts), das dieselbe
+ * existenz.ch-API produktiv nutzt:
+ *   GET /apiv1/hydro/locations                       -> { payload: { "<id>": { id, name, details: { "water-body-name", "water-body-type" } } } }
+ *   GET /apiv1/hydro/latest?locations=<id>            -> { payload: [ { timestamp (unix s), loc, par, val }, ... ] }
+ *   GET /apiv1/hydro/daterange?locations=<id>&startdt=YYYY-MM-DD&enddt=YYYY-MM-DD -> gleiche Form wie latest
+ *
+ * Die genauen String-Werte von "par" (Pegel vs. Temperatur) sind nicht
+ * dokumentiert, da existenz.ch sie unveraendert durchreicht. Der Code
+ * matched daher per Regex und protokolliert alle gesehenen "par"-Werte im
+ * "Datenquelle & Diagnose"-Panel - falls die Regex nicht passt, dort
+ * nachsehen und PAR_LEVEL_MATCH / PAR_TEMP_MATCH unten anpassen.
  * ---------------------------------------------------------------------- */
-const EXISTENZ_BASE = "https://api.existenz.ch/v1/hydro";
+const EXISTENZ_BASE = "https://api.existenz.ch/apiv1/hydro";
 const LOCATIONS_URL = `${EXISTENZ_BASE}/locations`;
 const STATION_NAME_MATCH = /sempach/i;
+const FALLBACK_STATION_ID = "2168"; // BAFU-Stationsnummer Sempach, falls Namenssuche fehlschlaegt
+const APP_ID = "sempachersee-pwa";
 
-const LEVEL_KEYS = ["level", "waterlevel", "water_level", "pegel", "height", "stand"];
-const TEMP_KEYS = ["temperature", "watertemperature", "water_temperature", "temp", "wassertemperatur"];
+const PAR_LEVEL_MATCH = /lev|pegel|stand|wsp/i;
+const PAR_TEMP_MATCH = /temp/i;
 
-const CACHE_KEY = "sempachersee-cache-v1";
+const RECENT_DAYS = 30;
+const CACHE_KEY = "sempachersee-cache-v2";
 
 /* ------------------------------------------------------------------------
  * Diagnose-Log
@@ -73,83 +82,89 @@ function findKeyCaseInsensitive(obj, candidates) {
   return undefined;
 }
 
-/** Normalizes a single "current value" entry which might be a plain number,
- * or an object like {value, unit, timestamp|datetime|time}. */
-function normalizeValueEntry(entry) {
-  if (entry === null || entry === undefined) return null;
-  if (typeof entry === "number") return { value: entry, timestamp: null };
-  if (typeof entry === "object") {
-    const value = findKeyCaseInsensitive(entry, ["value", "val", "measurement"]);
-    const ts = findKeyCaseInsensitive(entry, ["timestamp", "datetime", "time", "date", "ts"]);
-    if (typeof value === "number") {
-      return { value, timestamp: ts ? new Date(ts) : null };
-    }
-  }
-  return null;
+function fmtISODate(d) {
+  return d.toISOString().slice(0, 10);
 }
 
-/** Normalizes a time series which might be an array of {timestamp,value}
- * objects or an array of [timestamp, value] tuples. */
-function normalizeSeries(raw) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  for (const item of raw) {
-    if (Array.isArray(item) && item.length >= 2) {
-      const t = new Date(item[0]);
-      const v = Number(item[1]);
-      if (!Number.isNaN(v) && !Number.isNaN(t.getTime())) out.push({ t, v });
-    } else if (item && typeof item === "object") {
-      const ts = findKeyCaseInsensitive(item, ["timestamp", "datetime", "time", "date", "ts"]);
-      const val = findKeyCaseInsensitive(item, ["value", "val", "measurement"]);
-      const t = ts ? new Date(ts) : null;
-      const v = Number(val);
-      if (t && !Number.isNaN(t.getTime()) && !Number.isNaN(v)) out.push({ t, v });
+/** Splits a flat array of {timestamp (unix s), loc, par, val} readings into
+ * level/temperature series, sorted by time. Logs any "par" values that
+ * don't match either pattern so mismatches are visible in the debug panel. */
+function classifyReadings(readings) {
+  const level = [];
+  const temperature = [];
+  const unclassified = new Set();
+
+  for (const r of readings) {
+    if (typeof r.val !== "number" || typeof r.timestamp !== "number") continue;
+    const point = { t: new Date(r.timestamp * 1000), v: r.val };
+    if (PAR_LEVEL_MATCH.test(r.par)) {
+      level.push(point);
+    } else if (PAR_TEMP_MATCH.test(r.par)) {
+      temperature.push(point);
+    } else {
+      unclassified.add(r.par);
     }
   }
-  out.sort((a, b) => a.t - b.t);
-  return out;
+
+  if (unclassified.size) {
+    logDebug(`Nicht zugeordnete par-Werte: ${[...unclassified].join(", ")}`);
+  }
+
+  level.sort((a, b) => a.t - b.t);
+  temperature.sort((a, b) => a.t - b.t);
+  return { level, temperature };
 }
 
 /* ------------------------------------------------------------------------
  * Datenbeschaffung
  * ---------------------------------------------------------------------- */
-async function loadSempachLocation() {
-  logDebug(`GET ${LOCATIONS_URL}`);
-  const data = await fetchJSON(LOCATIONS_URL);
-  const list = Array.isArray(data)
-    ? data
-    : findKeyCaseInsensitive(data, ["locations", "data", "results", "items"]) || [];
-  logDebug(`${list.length} Stationen erhalten`);
+async function resolveStationId() {
+  try {
+    logDebug(`GET ${LOCATIONS_URL}`);
+    const data = await fetchJSON(LOCATIONS_URL);
+    const dict = (data && data.payload) || {};
+    const stations = Object.values(dict);
+    logDebug(`${stations.length} Stationen erhalten`);
 
-  const match = list.find((loc) => {
-    const name = findKeyCaseInsensitive(loc, ["name"]) || "";
-    const waterBody = findKeyCaseInsensitive(loc, ["water_body_name", "waterbodyname"]) || "";
-    return STATION_NAME_MATCH.test(name) || STATION_NAME_MATCH.test(waterBody);
-  });
+    const match = stations.find((s) => {
+      const name = s && s.name ? String(s.name) : "";
+      const waterBody = s && s.details ? String(s.details["water-body-name"] || "") : "";
+      return STATION_NAME_MATCH.test(name) || STATION_NAME_MATCH.test(waterBody);
+    });
 
-  if (!match) throw new Error("Sempachersee nicht in Stationsliste gefunden");
-  logDebug("Station Sempach gefunden");
-  return match;
+    if (match && match.id) {
+      logDebug(`Station gefunden: ${match.name} (id ${match.id})`);
+      return String(match.id);
+    }
+    logDebug(`Sempach nicht in Stationsliste gefunden, verwende Fallback-ID ${FALLBACK_STATION_ID}`);
+  } catch (err) {
+    logDebug(`Stationssuche fehlgeschlagen (${err.message}), verwende Fallback-ID ${FALLBACK_STATION_ID}`);
+  }
+  return FALLBACK_STATION_ID;
 }
 
-function extractCurrent(location) {
-  const latest = findKeyCaseInsensitive(location, ["latest_values", "latestvalues", "latest"]) || {};
-  const levelRaw = findKeyCaseInsensitive(latest, LEVEL_KEYS);
-  const tempRaw = findKeyCaseInsensitive(latest, TEMP_KEYS);
-  return {
-    level: normalizeValueEntry(levelRaw),
-    temperature: normalizeValueEntry(tempRaw),
-  };
+async function fetchLatest(stationId) {
+  const url = `${EXISTENZ_BASE}/latest?locations=${encodeURIComponent(stationId)}&app=${APP_ID}`;
+  logDebug(`GET ${url}`);
+  const data = await fetchJSON(url);
+  const payload = Array.isArray(data && data.payload) ? data.payload : [];
+  logDebug(`${payload.length} aktuelle Messwerte erhalten`);
+  return classifyReadings(payload);
 }
 
-function extractRecentSeries(location) {
-  const last24 = findKeyCaseInsensitive(location, ["last_24h_values", "last24hvalues", "last_24h", "recent_values"]) || {};
-  const levelRaw = findKeyCaseInsensitive(last24, LEVEL_KEYS);
-  const tempRaw = findKeyCaseInsensitive(last24, TEMP_KEYS);
-  return {
-    level: normalizeSeries(levelRaw),
-    temperature: normalizeSeries(tempRaw),
-  };
+async function fetchDaterange(stationId, startDate, endDate) {
+  const url = `${EXISTENZ_BASE}/daterange?locations=${encodeURIComponent(stationId)}&startdt=${fmtISODate(startDate)}&enddt=${fmtISODate(endDate)}&app=${APP_ID}`;
+  logDebug(`GET ${url}`);
+  const data = await fetchJSON(url);
+  const payload = Array.isArray(data && data.payload) ? data.payload : [];
+  logDebug(`${payload.length} historische Messwerte erhalten`);
+  return classifyReadings(payload);
+}
+
+function latestOf(series) {
+  if (!series.length) return null;
+  const last = series[series.length - 1];
+  return { value: last.v, timestamp: last.t };
 }
 
 /* ------------------------------------------------------------------------
@@ -306,12 +321,22 @@ async function init() {
   }
 
   try {
-    const location = await loadSempachLocation();
-    const current = extractCurrent(location);
-    const recent = extractRecentSeries(location);
+    const stationId = await resolveStationId();
+    const endDate = new Date();
+    const startDate = new Date(endDate.getTime() - RECENT_DAYS * 24 * 3600 * 1000);
+
+    const [latest, recent] = await Promise.all([
+      fetchLatest(stationId),
+      fetchDaterange(stationId, startDate, endDate),
+    ]);
+
+    const current = {
+      level: latestOf(latest.level) || latestOf(recent.level),
+      temperature: latestOf(latest.temperature) || latestOf(recent.temperature),
+    };
 
     if (!current.level && !current.temperature) {
-      throw new Error("Keine aktuellen Werte in Antwort gefunden (Feldnamen pruefen)");
+      throw new Error("Keine Messwerte in Antwort gefunden (par-Zuordnung pruefen, siehe Log oben)");
     }
 
     renderCurrent(current, "existenz.ch (BAFU)");

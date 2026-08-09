@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "sempachersee-shell-v1";
+const CACHE_NAME = "sempachersee-shell-v2";
 const APP_SHELL = [
   "./",
   "./index.html",

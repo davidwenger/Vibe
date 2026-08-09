@@ -16,19 +16,21 @@ Service Worker registriert und "Zum Home-Bildschirm hinzufügen" fehlt.
 
 ## Datenquellen & bekannte Einschränkung
 
-- Aktueller Pegel/Temperatur sowie ein kurzer Verlauf werden zur Laufzeit
+- Aktueller Pegel/Temperatur sowie ein 30-Tage-Verlauf werden zur Laufzeit
   im Browser von [existenz.ch](https://api.existenz.ch/) geladen (freie
-  Aufbereitung der BAFU-Messwerte, Station 2168 Sempach).
-- **Diese Integration wurde beim Bauen nicht live gegen das Internet
-  getestet**, da die Entwicklungsumgebung keinen allgemeinen
-  Internetzugriff hatte. Der Code in `app.js` parst die Antwort defensiv
-  (mehrere mögliche Feldnamen), protokolliert aber jeden Schritt im
-  aufklappbaren Bereich **„Datenquelle & Diagnose“** am Seitenende.
-  → Nach dem ersten echten Öffnen im Browser bitte kurz prüfen, ob die
-  aktuellen Werte erscheinen. Falls nicht: Diagnose-Panel öffnen, Fehler
-  kopieren und melden – meist reicht eine kleine Anpassung der
-  Feldnamen/URL in `app.js` (Konstanten `EXISTENZ_BASE`, `LEVEL_KEYS`,
-  `TEMP_KEYS` ganz oben in der Datei).
+  Aufbereitung der BAFU-Messwerte, Station 2168 Sempach) über
+  `GET /apiv1/hydro/locations`, `/apiv1/hydro/latest` und
+  `/apiv1/hydro/daterange`.
+- Die genaue API-Struktur wurde anhand des quelloffenen Projekts
+  [vikramgorla/mcp-swiss](https://github.com/vikramgorla/mcp-swiss)
+  verifiziert (das dieselbe API produktiv nutzt). Ein Detail bleibt
+  unklar: die genauen String-Werte des Felds `par`, das Pegel- von
+  Temperaturmesswerten unterscheidet. `app.js` matched diese daher per
+  Regex (`PAR_LEVEL_MATCH` / `PAR_TEMP_MATCH`) und protokolliert jeden
+  nicht zugeordneten `par`-Wert im aufklappbaren Bereich
+  **„Datenquelle & Diagnose“** am Seitenende. Falls dort Werte auftauchen
+  bzw. eine der beiden Kacheln leer bleibt: Diagnose-Text kopieren und
+  melden, dann wird die Regex angepasst.
 - **Jahresvergleich und Allzeitvergleich sind aktuell nicht befüllt.**
   Das BAFU stellt mehrjährige historische Daten für Seen nicht über eine
   offene Live-API bereit – sie müssen beim
